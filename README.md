@@ -27,6 +27,11 @@ Local dev:
     cd backend && uv run uvicorn app.main:app --reload
     cd frontend && npm install && npm run dev
 
+The web container exposes `/health` as an alias for the API's `/api/health`
+response. To monitor GymLog from the Dashboard container, configure the probe
+host as `host.docker.internal`, its port as GymLog's `WEB_PORT` (default `8080`),
+and its path as `/health`.
+
 Local development also defaults to `/home/kiran/data/gymlog.db`; set `DB_PATH`
 to use a different file.
 

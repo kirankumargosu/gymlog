@@ -31,6 +31,7 @@ legacy_db.executescript(
 legacy_db.close()
 
 with TestClient(app) as c:
+    assert c.get("/api/health").json() == {"ok": True}
     schema_db = sqlite3.connect(os.environ["DB_PATH"])
     tables = {
         row[0] for row in schema_db.execute(

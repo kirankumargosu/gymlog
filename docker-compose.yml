@@ -9,6 +9,7 @@ x-logging: &logging
 services:
   api:
     build: ./backend
+    container_name: gymlog_api
     restart: unless-stopped
     environment:
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
@@ -19,6 +20,7 @@ services:
 
   web:                           # nginx: serves the UI, proxies /api, serves /images
     build: ./frontend
+    container_name: gymlog_web
     restart: unless-stopped
     depends_on: [api]
     ports:
@@ -29,6 +31,7 @@ services:
 
   log-janitor:                   # wipes this project's container logs every 24h
     image: docker:cli
+    container_name: gymlog_janitor
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
