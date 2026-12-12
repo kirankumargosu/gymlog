@@ -38,9 +38,18 @@ CREATE TABLE IF NOT EXISTS workout_sets(
   plan_exercise_id INTEGER NOT NULL REFERENCES plan_exercises(id),
   workout_id INTEGER NOT NULL REFERENCES workouts(id),
   performed_on TEXT NOT NULL, set_no INTEGER NOT NULL, reps INTEGER NOT NULL, weight_kg REAL NOT NULL,
-  rest_seconds INTEGER CHECK(rest_seconds >= 0));
+  rest_seconds INTEGER CHECK(rest_seconds >= 0),
+  session_id INTEGER REFERENCES workout_sessions(id));
+CREATE TABLE IF NOT EXISTS workout_sessions(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+  workout_id INTEGER NOT NULL REFERENCES workouts(id),
+  performed_on TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_workout_sets_user_ex
   ON workout_sets(user_id, plan_exercise_id, performed_on);
+CREATE INDEX IF NOT EXISTS idx_workout_sessions_user_date
+  ON workout_sessions(user_id, performed_on);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_sessions_one_active_per_user
+  ON workout_sessions(user_id) WHERE ended_at IS NULL;
 CREATE TABLE IF NOT EXISTS exercise_photos(
   id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
   plan_exercise_id INTEGER NOT NULL REFERENCES plan_exercises(id),
@@ -121,6 +130,10 @@ def init_db() -> None:
     if "rest_seconds" not in workout_set_columns:
         conn.execute(
             "ALTER TABLE workout_sets ADD COLUMN rest_seconds INTEGER CHECK(rest_seconds >= 0)"
+        )
+    if "session_id" not in workout_set_columns:
+        conn.execute(
+            "ALTER TABLE workout_sets ADD COLUMN session_id INTEGER REFERENCES workout_sessions(id)"
         )
     settings_columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(settings)")

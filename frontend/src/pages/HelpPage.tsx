@@ -13,11 +13,12 @@ export function HelpContent() {
           </li>
           <li>
             <strong>Choose a workout.</strong> Open <Link to="/">Workout</Link>, select a group and
-            a day, then choose an exercise from the list.
+            a day, start the session, then choose an exercise from the list.
           </li>
           <li>
-            <strong>Log each set.</strong> Enter the reps and weight you completed, then save the set.
-            Your workout is ready to review in History.
+            <strong>Log and finish.</strong> Enter the reps and weight you completed, then save each
+            set. Return to Workout and end the session when you are done; its duration and recorded
+            rest time will appear in History and Reports.
           </li>
         </ol>
       </section>
@@ -47,8 +48,9 @@ export function HelpContent() {
         <h2>Choose and log a workout</h2>
         <p>
           On the Workout screen, choose a <strong>Group</strong> and <strong>Day</strong>. A suggested
-          workout may appear; use its switch link if you want to follow it. Tap an exercise to open
-          its logging screen.
+          workout may appear; use its switch link if you want to follow it. Start the session before
+          logging, then tap an exercise to open its logging screen. End the session from the Workout
+          screen when you finish.
         </p>
         <ul>
           <li>Swipe between the exercise image, instructions, and progress graph. The three dots show which panel is selected.</li>
@@ -69,6 +71,10 @@ export function HelpContent() {
           logging a set starts the timer for your rest.
         </p>
         <p>
+          While a workout session is active, its elapsed <strong>Session</strong> time appears below
+          the separately labeled <strong>Rest</strong> timer in the same circular widget.
+        </p>
+        <p>
           The volume badge shows your total lifted today. Tap it for a workout and exercise breakdown.
           Drag the widget to move it out of the way, or focus it and use the arrow keys.
         </p>
@@ -81,7 +87,8 @@ export function HelpContent() {
           logged workout dates; select a date to see its sessions, exercises, sets, and volume. Search
           for an exercise to see its training dates and chart, then open it for detailed set history.
           Exercises with the same name are combined in history. Open a day and choose <strong>Share
-          image</strong> to send its workout report or download the PNG to share later.
+          image</strong> to send its workout report or download the PNG to share later. Session
+          duration and summed rest are shown alongside the workout details and report totals.
         </p>
         <p>
           Volume is the total weight multiplied by reps across your sets, displayed in tonnes.

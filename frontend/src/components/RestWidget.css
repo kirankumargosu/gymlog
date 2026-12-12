@@ -36,10 +36,11 @@
 
 .rest-widget .rest-widget__timer-zone {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
   display: grid;
-  width: 100%;
-  height: 100%;
+  width: var(--rw-size);
+  height: var(--rw-size);
   place-items: center;
   padding: 0;
   border: 0;
@@ -49,6 +50,23 @@
   cursor: pointer;
   touch-action: manipulation;
   transition: background-color 150ms ease;
+}
+
+.rest-widget__timer-label,
+.rest-widget__session-label {
+  fill: var(--text-muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.rest-widget__session-time {
+  fill: var(--accent);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
 }
 
 .rest-widget[data-timer-state="running"] .rest-widget__timer-zone,
@@ -124,6 +142,10 @@
   white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
+}
+
+.rest-widget[data-session-visible="true"] .rest-widget__badge {
+  bottom: -16px;
 }
 
 .rest-widget__badge::before,

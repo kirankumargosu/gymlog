@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import HistorySectionNav from "../components/HistorySectionNav";
 import { api } from "../api";
+import { formatRestTime } from "../components/RestTimeContext";
 
 type ReportSet = {
   date: string;
@@ -11,6 +12,8 @@ type ReportSet = {
   workout_id: number;
   workout_name: string;
   group_name: string;
+  rest_seconds: number | null;
+  session_id: number | null;
   set_no: number;
   reps: number;
   weight: number;
@@ -26,7 +29,21 @@ type PlannedExercise = {
 };
 type ReportsResponse = { name: string; unit: string; sets: ReportSet[]; plan: PlannedExercise[] };
 type DateRange = "4-weeks" | "3-months" | "all-time";
-type Session = { date: string; workout_id: number; sets: ReportSet[] };
+type ReportSession = {
+  id: number;
+  date: string;
+  workout_id: number;
+  duration_seconds: number;
+  rest_seconds: number;
+};
+type Session = {
+  id: string;
+  date: string;
+  workout_id: number;
+  duration_seconds: number | null;
+  rest_seconds: number;
+  sets: ReportSet[];
+};
 type VolumePoint = { label: string; volume: number };
 type ExercisePoint = { date: string; weight: number; reps: number };
 type MuscleSummary = { name: string; sets: number; volume: number };
@@ -60,6 +77,15 @@ function volumeLabel(volume: number, unit: string) {
     minimumFractionDigits: 1,
     maximumFractionDigits: digits,
   }).format(tonnes)} t`;
+}
+
+function formatDuration(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainingSeconds = seconds % 60;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m ${remainingSeconds}s`;
+  return `${remainingSeconds}s`;
 }
 
 function longestStreak(dates: string[]) {
@@ -257,6 +283,8 @@ function createReportImage({
   activeDays,
   volume,
   streak,
+  totalSessionSeconds,
+  totalRestSeconds,
   muscles,
   records,
   volumePoints,
@@ -271,6 +299,8 @@ function createReportImage({
   activeDays: number;
   volume: number;
   streak: number;
+  totalSessionSeconds: number;
+  totalRestSeconds: number;
   muscles: MuscleSummary[];
   records: RecordSummary[];
   volumePoints: VolumePoint[];
@@ -336,6 +366,13 @@ function createReportImage({
     context.fillText(value, x + 26, y + 72);
   });
 
+  context.fillStyle = muted;
+  context.font = "600 20px system-ui, sans-serif";
+  context.fillText(
+    `Session time: ${formatDuration(totalSessionSeconds)}   ·   Rest time: ${formatRestTime(totalRestSeconds)}`,
+    72,
+    620,
+  );
   let sectionY = 660;
   context.fillStyle = accent;
   context.font = "700 30px system-ui, sans-serif";
@@ -446,7 +483,7 @@ function downloadImage(blob: Blob, fileName: string) {
 }
 
 export default function ReportsPage() {
-  const [data, setData] = useState<ReportsResponse | null>(null);
+  const [data, setData] = useState<(ReportsResponse & { sessions: ReportSession[] }) | null>(null);
   const [error, setError] = useState("");
   const [range, setRange] = useState<DateRange>("4-weeks");
   const [selectedExercise, setSelectedExercise] = useState("");
@@ -455,7 +492,7 @@ export default function ReportsPage() {
 
   const loadReports = useCallback(() => {
     setError("");
-    api<ReportsResponse>("GET", "/reports").then(setData).catch((err) => setError((err as Error).message));
+    api<ReportsResponse & { sessions: ReportSession[] }>("GET", "/reports").then(setData).catch((err) => setError((err as Error).message));
   }, []);
 
   useEffect(() => {
@@ -470,7 +507,7 @@ export default function ReportsPage() {
 
   const todayDate = localDate(new Date());
   const rangeStart = useMemo(() => {
-    if (range === "all-time") return data?.sets[0]?.date ?? todayDate;
+    if (range === "all-time") return data?.sets[0]?.date ?? data?.sessions[0]?.date ?? todayDate;
     const days = range === "4-weeks" ? 28 : 90;
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -482,14 +519,37 @@ export default function ReportsPage() {
   ), [data, rangeStart, todayDate]);
   const sessions = useMemo(() => {
     const grouped = new Map<string, Session>();
+    for (const session of data?.sessions ?? []) {
+      if (session.date < rangeStart || session.date > todayDate) continue;
+      grouped.set(`session:${session.id}`, {
+        id: `session:${session.id}`,
+        date: session.date,
+        workout_id: session.workout_id,
+        duration_seconds: session.duration_seconds,
+        rest_seconds: session.rest_seconds,
+        sets: [],
+      });
+    }
     for (const set of periodSets) {
-      const key = `${set.date}:${set.workout_id}`;
-      const session = grouped.get(key) ?? { date: set.date, workout_id: set.workout_id, sets: [] };
+      const key = set.session_id === null
+        ? `legacy:${set.date}:${set.workout_id}`
+        : `session:${set.session_id}`;
+      const session = grouped.get(key) ?? {
+        id: key,
+        date: set.date,
+        workout_id: set.workout_id,
+        duration_seconds: null,
+        rest_seconds: 0,
+        sets: [],
+      };
       session.sets.push(set);
+      if (set.session_id === null) session.rest_seconds += set.rest_seconds ?? 0;
       grouped.set(key, session);
     }
     return [...grouped.values()];
-  }, [periodSets]);
+  }, [data?.sessions, periodSets, rangeStart, todayDate]);
+  const totalSessionSeconds = sessions.reduce((sum, session) => sum + (session.duration_seconds ?? 0), 0);
+  const totalRestSeconds = sessions.reduce((sum, session) => sum + session.rest_seconds, 0);
   const activeDays = new Set(periodSets.map((set) => set.date)).size;
   const totalVolume = periodSets.reduce((sum, set) => sum + set.weight * set.reps, 0);
   const muscleSummary = useMemo(() => summarizeMuscles(periodSets), [periodSets]);
@@ -548,6 +608,8 @@ export default function ReportsPage() {
         activeDays,
         volume: totalVolume,
         streak: longestStreak(periodSets.map((set) => set.date)),
+        totalSessionSeconds,
+        totalRestSeconds,
         muscles: muscleSummary,
         records,
         volumePoints,
@@ -684,7 +746,7 @@ export default function ReportsPage() {
               <p><strong>{sessions.length ? (sessions.reduce((sum, session) => sum + new Set(session.sets.map((set) => set.exercise_id)).size, 0) / sessions.length).toFixed(1) : "0"}</strong><span>exercises per workout</span></p>
               <p><strong>{sessions.length ? (periodSets.length / sessions.length).toFixed(1) : "0"}</strong><span>sets per workout</span></p>
             </div>
-            <p className="muted">Coverage compares this period with your current plan; the app does not track a scheduled workout calendar or session duration.</p>
+            <p className="muted">Coverage compares this period with your current plan; session time runs from Start session to End session, and rest time sums the rest recorded between sets.</p>
           </section>
 
           <section className="report-card">
@@ -713,7 +775,8 @@ export default function ReportsPage() {
               <p><strong>{sessions.length ? (periodSets.length / sessions.length).toFixed(1) : "0"}</strong><span>sets per workout</span></p>
               <p><strong>{sessions.length ? volumeLabel(totalVolume / sessions.length, data.unit) : volumeLabel(0, data.unit)}</strong><span>volume per workout</span></p>
               <p><strong>{sessions.length ? (sessions.reduce((sum, session) => sum + new Set(session.sets.map((set) => set.exercise_id)).size, 0) / sessions.length).toFixed(1) : "0"}</strong><span>exercises per workout</span></p>
-              <p><strong>Not tracked</strong><span>session duration</span></p>
+              <p><strong>{formatDuration(totalSessionSeconds)}</strong><span>total session time</span></p>
+              <p><strong>{formatRestTime(totalRestSeconds)}</strong><span>total rest time</span></p>
             </div>
           </section>
         </>

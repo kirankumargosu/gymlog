@@ -18,6 +18,7 @@ type DailyReport = {
 type DockPosition = { side: "left" | "right"; top: number };
 type DragPosition = { left: number; top: number };
 type Popover = "volume" | null;
+type ActiveSession = { started_at: string };
 
 const STORAGE_KEY = "rest-widget-position";
 const LEGACY_POSITION_KEYS = ["today-volume-widget-position", "stopwatch-widget-position", "shape-stopwatch-widget-position"];
@@ -69,6 +70,15 @@ function formatTime(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function formatSessionDuration(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainingSeconds = seconds % 60;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m ${remainingSeconds}s`;
+  return `${remainingSeconds}s`;
+}
+
 function formatTonnes(volume: number, unit: string) {
   const tonnes = volume / (unit === "lb" ? 2.20462 : 1) / 1000;
   return new Intl.NumberFormat(undefined, {
@@ -101,6 +111,7 @@ export default function RestWidget() {
   const location = useLocation();
   const { startedAt, getElapsedRestSeconds, startRestTimer, pauseRestTimer, resetRestTimer } = useRestTime();
   const rootRef = useRef<HTMLDivElement>(null);
+  const activeSessionRequest = useRef(0);
   const dragStart = useRef<{
     pointerId: number;
     pointerX: number;
@@ -115,6 +126,9 @@ export default function RestWidget() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [report, setReport] = useState<DailyReport | null>(null);
   const [error, setError] = useState("");
+  const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+  const [sessionError, setSessionError] = useState("");
+  const [clock, setClock] = useState(Date.now());
   const [popover, setPopover] = useState<Popover>(null);
 
   const syncElapsed = useCallback(() => {
@@ -140,6 +154,20 @@ export default function RestWidget() {
       .catch((err: Error) => setError(err.message));
   }, []);
 
+  const refreshActiveSession = useCallback(() => {
+    const request = ++activeSessionRequest.current;
+    api<ActiveSession | null>("GET", "/workout-sessions/active")
+      .then((session) => {
+        if (request !== activeSessionRequest.current) return;
+        setActiveSession(session);
+        setSessionError("");
+        setClock(Date.now());
+      })
+      .catch((err: Error) => {
+        if (request === activeSessionRequest.current) setSessionError(err.message);
+      });
+  }, []);
+
   useEffect(() => {
     refresh();
     window.addEventListener("workout-data-changed", refresh);
@@ -149,6 +177,27 @@ export default function RestWidget() {
       window.removeEventListener("focus", refresh);
     };
   }, [refresh, location.pathname]);
+
+  useEffect(() => {
+    refreshActiveSession();
+    window.addEventListener("workout-data-changed", refreshActiveSession);
+    window.addEventListener("focus", refreshActiveSession);
+    return () => {
+      window.removeEventListener("workout-data-changed", refreshActiveSession);
+      window.removeEventListener("focus", refreshActiveSession);
+    };
+  }, [refreshActiveSession]);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const syncClock = () => setClock(Date.now());
+    const interval = window.setInterval(syncClock, 1000);
+    document.addEventListener("visibilitychange", syncClock);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", syncClock);
+    };
+  }, [activeSession]);
 
   useEffect(() => {
     const closeOnOutsidePointer = (event: globalThis.PointerEvent) => {
@@ -249,10 +298,20 @@ export default function RestWidget() {
   }
 
   const time = formatTime(elapsedSeconds);
+  const sessionTime = activeSession
+    ? formatSessionDuration(Math.max(0, Math.floor((clock - Date.parse(activeSession.started_at)) / 1000)))
+    : "Unavailable";
+  const showSessionTimer = activeSession !== null || sessionError !== "";
   const currentSecond = elapsedSeconds % 60;
   const lap = Math.min(Math.floor(elapsedSeconds / 60), 2);
   const tonnes = report ? `${formatTonnes(report.total_volume, report.unit)} t` : error ? "Unavailable" : "…";
-  const widgetLabel = `Rest timer, ${time}, total ${report ? `${formatTonnes(report.total_volume, report.unit)} tonnes` : error ? `unavailable: ${error}` : "loading"}`;
+  const widgetLabel = [
+    `Rest timer, ${time}`,
+    activeSession
+      ? `workout session, ${sessionTime}${sessionError ? `, sync issue: ${sessionError}` : ""}`
+      : sessionError ? `session timer unavailable: ${sessionError}` : "",
+    `total ${report ? `${formatTonnes(report.total_volume, report.unit)} tonnes` : error ? `unavailable: ${error}` : "loading"}`,
+  ].filter(Boolean).join(", ");
   const hasElapsedTimer = getElapsedRestSeconds() !== null;
   const timerState = startedAt !== null ? "running" : hasElapsedTimer ? "stopped" : "reset";
   const timerAction = timerState === "running" ? "stop" : timerState === "stopped" ? "reset" : "start";
@@ -268,6 +327,7 @@ export default function RestWidget() {
       style={style}
       data-lap={lap}
       data-timer-state={timerState}
+      data-session-visible={showSessionTimer}
       role="group"
       tabIndex={0}
       aria-label={widgetLabel}
@@ -287,9 +347,18 @@ export default function RestWidget() {
       >
         <svg className="rest-widget__ring" viewBox="0 0 100 100" aria-hidden="true">
           <RingDots currentSecond={currentSecond} />
-          <text className="rest-widget__time" x="50" y="57" textAnchor="middle" role="timer" aria-live="off" aria-label={`Rest time ${time}`}>
+          <text className="rest-widget__timer-label" x="50" y={showSessionTimer ? 25 : 39} textAnchor="middle">Rest</text>
+          <text className="rest-widget__time" x="50" y={showSessionTimer ? 47 : 57} textAnchor="middle">
             {time}
           </text>
+          {showSessionTimer && (
+            <>
+              <text className="rest-widget__session-label" x="50" y="58" textAnchor="middle">Session</text>
+              <text className="rest-widget__session-time" x="50" y="68" textAnchor="middle">
+                {sessionTime}
+              </text>
+            </>
+          )}
         </svg>
       </button>
       <button

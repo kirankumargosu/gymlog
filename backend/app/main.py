@@ -6,7 +6,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -231,6 +231,124 @@ class WorkoutGroupUpdate(WorkoutGroupIn):
 
 class WorkoutGroupVisibility(BaseModel):
     is_public: bool
+
+
+class WorkoutSessionStart(BaseModel):
+    workout_id: int
+    performed_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+def session_duration_seconds(started_at: str, ended_at: str | None) -> int:
+    start = datetime.fromisoformat(started_at)
+    end = datetime.fromisoformat(ended_at) if ended_at else datetime.now(timezone.utc)
+    return max(0, int((end - start).total_seconds()))
+
+
+def session_response(row: sqlite3.Row, rest_seconds: int = 0) -> dict:
+    return {
+        "id": row["id"],
+        "workout_id": row["workout_id"],
+        "workout_name": row["workout_name"],
+        "group_name": row["group_name"] or "",
+        "date": row["performed_on"],
+        "started_at": row["started_at"],
+        "ended_at": row["ended_at"],
+        "duration_seconds": session_duration_seconds(row["started_at"], row["ended_at"]),
+        "rest_seconds": rest_seconds,
+    }
+
+
+@app.get("/api/workout-sessions/active")
+def active_workout_session(uid: UID, db: DB):
+    row = db.execute(
+        """SELECT s.id, s.workout_id, s.performed_on, s.started_at, s.ended_at,
+                  w.name AS workout_name, g.name AS group_name
+           FROM workout_sessions s
+           JOIN workouts w ON w.id=s.workout_id
+           LEFT JOIN workout_groups g ON g.id=w.group_id
+           WHERE s.user_id=? AND s.ended_at IS NULL""",
+        (uid,),
+    ).fetchone()
+    if not row:
+        return None
+    rest_seconds = db.execute(
+        "SELECT COALESCE(SUM(rest_seconds), 0) FROM workout_sets WHERE session_id=?",
+        (row["id"],),
+    ).fetchone()[0]
+    return session_response(row, rest_seconds)
+
+
+@app.post("/api/workout-sessions", status_code=201)
+def start_workout_session(body: WorkoutSessionStart, uid: UID, db: DB):
+    try:
+        parsed_date = date.fromisoformat(body.performed_on)
+    except ValueError:
+        raise HTTPException(422, "Date must be a valid YYYY-MM-DD date")
+    if parsed_date.isoformat() != body.performed_on:
+        raise HTTPException(422, "Date must be a valid YYYY-MM-DD date")
+    if not db.execute(
+        "SELECT 1 FROM workouts WHERE id=? AND user_id=? AND active=1",
+        (body.workout_id, uid),
+    ).fetchone():
+        raise HTTPException(404, "Workout not found")
+    if db.execute(
+        "SELECT 1 FROM workout_sessions WHERE user_id=? AND ended_at IS NULL",
+        (uid,),
+    ).fetchone():
+        raise HTTPException(409, "End the active workout session before starting another")
+    started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        cur = db.execute(
+            """INSERT INTO workout_sessions(user_id, workout_id, performed_on, started_at)
+               VALUES(?,?,?,?)""",
+            (uid, body.workout_id, body.performed_on, started_at),
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "A workout session is already active")
+    db.commit()
+    row = db.execute(
+        """SELECT s.id, s.workout_id, s.performed_on, s.started_at, s.ended_at,
+                  w.name AS workout_name, g.name AS group_name
+           FROM workout_sessions s
+           JOIN workouts w ON w.id=s.workout_id
+           LEFT JOIN workout_groups g ON g.id=w.group_id
+           WHERE s.id=? AND s.user_id=?""",
+        (cur.lastrowid, uid),
+    ).fetchone()
+    return session_response(row)
+
+
+@app.post("/api/workout-sessions/{session_id}/end")
+def end_workout_session(session_id: int, uid: UID, db: DB):
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute(
+        """SELECT s.id, s.workout_id, s.performed_on, s.started_at, s.ended_at,
+                  w.name AS workout_name, g.name AS group_name
+           FROM workout_sessions s
+           JOIN workouts w ON w.id=s.workout_id
+           LEFT JOIN workout_groups g ON g.id=w.group_id
+           WHERE s.id=? AND s.user_id=?""",
+        (session_id, uid),
+    ).fetchone()
+    if not row:
+        db.rollback()
+        raise HTTPException(404, "Workout session not found")
+    if row["ended_at"] is not None:
+        db.rollback()
+        raise HTTPException(409, "Workout session has already ended")
+    ended_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    db.execute(
+        "UPDATE workout_sessions SET ended_at=? WHERE id=? AND user_id=?",
+        (ended_at, session_id, uid),
+    )
+    db.commit()
+    result = dict(row)
+    result["ended_at"] = ended_at
+    rest_seconds = db.execute(
+        "SELECT COALESCE(SUM(rest_seconds), 0) FROM workout_sets WHERE session_id=?",
+        (session_id,),
+    ).fetchone()[0]
+    return session_response(result, rest_seconds)
 
 
 @app.get("/api/workout-groups")
@@ -703,6 +821,14 @@ def exercise_history(uid: UID, db: DB):
         "SELECT COALESCE(SUM(weight_kg * reps), 0) FROM workout_sets WHERE user_id=?",
         (uid,),
     ).fetchone()[0]
+    total_rest_seconds = db.execute(
+        "SELECT COALESCE(SUM(rest_seconds), 0) FROM workout_sets WHERE user_id=?",
+        (uid,),
+    ).fetchone()[0]
+    workout_sessions = db.execute(
+        "SELECT started_at, ended_at FROM workout_sessions WHERE user_id=?",
+        (uid,),
+    ).fetchall()
     rows = db.execute(
         """SELECT (SELECT MIN(e2.id) FROM plan_exercises e2
                     JOIN workouts w2 ON w2.id=e2.workout_id
@@ -739,6 +865,11 @@ def exercise_history(uid: UID, db: DB):
     return {
         "unit": unit,
         "total_volume": to_unit(total_volume_kg, unit),
+        "total_session_seconds": sum(
+            session_duration_seconds(row["started_at"], row["ended_at"])
+            for row in workout_sessions
+        ),
+        "total_rest_seconds": total_rest_seconds,
         "daily_volume": [
             {"date": performed_on, "volume": volume}
             for performed_on, volume in sorted(daily_volume.items(), reverse=True)
@@ -758,7 +889,7 @@ def workout_reports(uid: UID, db: DB):
         """SELECT s.performed_on AS date, s.plan_exercise_id AS exercise_id,
                   e.name AS exercise_name, e.muscle_group, e.muscle,
                   s.workout_id, w.name AS workout_name, g.name AS group_name,
-                  s.set_no, s.reps, s.weight_kg
+                  s.set_no, s.reps, s.weight_kg, s.rest_seconds, s.session_id
            FROM workout_sets s
            JOIN plan_exercises e ON e.id=s.plan_exercise_id
            JOIN workouts w ON w.id=s.workout_id AND w.user_id=s.user_id
@@ -778,6 +909,19 @@ def workout_reports(uid: UID, db: DB):
            ORDER BY g.position, w.position, e.position, e.id""",
         (uid,),
     ).fetchall()
+    session_rows = db.execute(
+        """SELECT s.id, s.performed_on, s.workout_id, s.started_at, s.ended_at,
+                  w.name AS workout_name, g.name AS group_name,
+                  COALESCE(SUM(ws.rest_seconds), 0) AS rest_seconds
+           FROM workout_sessions s
+           JOIN workouts w ON w.id=s.workout_id
+           LEFT JOIN workout_groups g ON g.id=w.group_id
+           LEFT JOIN workout_sets ws ON ws.session_id=s.id
+           WHERE s.user_id=?
+           GROUP BY s.id
+           ORDER BY s.performed_on, s.id""",
+        (uid,),
+    ).fetchall()
     return {
         "name": profile_name,
         "unit": unit,
@@ -794,9 +938,12 @@ def workout_reports(uid: UID, db: DB):
                 "set_no": row["set_no"],
                 "reps": row["reps"],
                 "weight": to_unit(row["weight_kg"], unit),
+                "rest_seconds": row["rest_seconds"],
+                "session_id": row["session_id"],
             }
             for row in set_rows
         ],
+        "sessions": [session_response(row, row["rest_seconds"]) for row in session_rows],
         "plan": [
             {
                 "exercise_id": row["exercise_id"],
@@ -822,14 +969,30 @@ def daily_workout_history(performed_on: str, uid: UID, db: DB):
         raise HTTPException(422, "Date must be a valid YYYY-MM-DD date")
 
     unit = load_settings(db, uid)["unit"]
+    daily_sessions = db.execute(
+        """SELECT started_at, ended_at FROM workout_sessions
+           WHERE user_id=? AND performed_on=?""",
+        (uid, performed_on),
+    ).fetchall()
+    total_session_seconds = sum(
+        session_duration_seconds(row["started_at"], row["ended_at"])
+        for row in daily_sessions
+    )
+    total_rest_seconds = db.execute(
+        """SELECT COALESCE(SUM(rest_seconds), 0) FROM workout_sets
+           WHERE user_id=? AND performed_on=?""",
+        (uid, performed_on),
+    ).fetchone()[0]
     rows = db.execute(
-        """SELECT s.id, s.set_no, s.reps, s.weight_kg, s.rest_seconds,
+        """SELECT s.id, s.set_no, s.reps, s.weight_kg, s.rest_seconds, s.session_id,
+                  ws.started_at, ws.ended_at,
                   w.id AS workout_id, w.name AS workout_name,
                   g.name AS group_name, e.id AS exercise_id, e.name AS exercise_name
            FROM workout_sets s
            JOIN workouts w ON w.id=s.workout_id
            JOIN workout_groups g ON g.id=w.group_id
            JOIN plan_exercises e ON e.id=s.plan_exercise_id
+           LEFT JOIN workout_sessions ws ON ws.id=s.session_id
            WHERE s.user_id=? AND s.performed_on=?
            ORDER BY g.position, w.position, w.id, e.position, e.id, s.set_no""",
         (uid, performed_on),
@@ -855,20 +1018,31 @@ def daily_workout_history(performed_on: str, uid: UID, db: DB):
                 best_by_exercise[key] = row
 
     profile = db.execute("SELECT name FROM profiles WHERE user_id=?", (uid,)).fetchone()
-    workouts: dict[int, dict] = {}
+    workouts: dict[str, dict] = {}
     total_volume = 0
     for row in rows:
         weight = to_unit(row["weight_kg"], unit)
         volume = weight * row["reps"]
         total_volume += volume
-        workout = workouts.setdefault(row["workout_id"], {
-            "id": row["workout_id"],
+        session_key = (
+            f"session:{row['session_id']}" if row["session_id"] is not None
+            else f"legacy:{row['workout_id']}"
+        )
+        workout = workouts.setdefault(session_key, {
+            "id": row["session_id"] if row["session_id"] is not None else -row["workout_id"],
+            "session_id": row["session_id"],
             "name": row["workout_name"],
             "group_name": row["group_name"],
             "volume": 0,
+            "duration_seconds": (
+                session_duration_seconds(row["started_at"], row["ended_at"])
+                if row["started_at"] is not None else None
+            ),
+            "rest_seconds": 0,
             "exercises": {},
         })
         workout["volume"] += volume
+        workout["rest_seconds"] += row["rest_seconds"] or 0
         exercise = workout["exercises"].setdefault(row["exercise_id"], {
             "id": row["exercise_id"],
             "name": row["exercise_name"],
@@ -890,6 +1064,8 @@ def daily_workout_history(performed_on: str, uid: UID, db: DB):
         "name": profile["name"],
         "unit": unit,
         "total_volume": total_volume,
+        "total_session_seconds": total_session_seconds,
+        "total_rest_seconds": total_rest_seconds,
         "workouts": [
             {
                 **workout,
@@ -1172,15 +1348,38 @@ def log_set(ex_id: int, body: SetIn, uid: UID, db: DB):
     ).fetchone()
     if not ex:
         raise HTTPException(404, "Exercise not found")
+    active_session = db.execute(
+        """SELECT id, workout_id, performed_on FROM workout_sessions
+           WHERE user_id=? AND ended_at IS NULL""",
+        (uid,),
+    ).fetchone()
+    if active_session and active_session["workout_id"] != ex["workout_id"]:
+        raise HTTPException(409, "The active session is for a different workout")
+    if active_session and active_session["performed_on"] != body.performed_on:
+        raise HTTPException(409, "Logged set date must match the active session date")
     unit = load_settings(db, uid)["unit"]
-    n = db.execute("SELECT COUNT(*) FROM workout_sets WHERE user_id=? AND plan_exercise_id=? AND performed_on=?",
-                   (uid, ex_id, body.performed_on)).fetchone()[0]
+    if active_session:
+        n = db.execute(
+            """SELECT COUNT(*) FROM workout_sets
+               WHERE user_id=? AND plan_exercise_id=? AND session_id=?""",
+            (uid, ex_id, active_session["id"]),
+        ).fetchone()[0]
+    else:
+        n = db.execute(
+            """SELECT COUNT(*) FROM workout_sets
+               WHERE user_id=? AND plan_exercise_id=? AND performed_on=? AND session_id IS NULL""",
+            (uid, ex_id, body.performed_on),
+        ).fetchone()[0]
     kg = body.weight if unit == "kg" else body.weight / LB
     cur = db.execute(
         """INSERT INTO workout_sets(
-               user_id, plan_exercise_id, workout_id, performed_on, set_no, reps, weight_kg, rest_seconds
-           ) VALUES(?,?,?,?,?,?,?,?)""",
-        (uid, ex_id, ex["workout_id"], body.performed_on, n + 1, body.reps, kg, body.rest_seconds),
+               user_id, plan_exercise_id, workout_id, performed_on, set_no, reps,
+               weight_kg, rest_seconds, session_id
+           ) VALUES(?,?,?,?,?,?,?,?,?)""",
+        (
+            uid, ex_id, ex["workout_id"], body.performed_on, n + 1, body.reps,
+            kg, body.rest_seconds, active_session["id"] if active_session else None,
+        ),
     )
     db.commit()
     return {"id": cur.lastrowid}
@@ -1197,7 +1396,7 @@ def update_set(set_id: int, body: SetUpdate, uid: UID, db: DB):
 
     db.execute("BEGIN IMMEDIATE")
     existing = db.execute(
-        """SELECT plan_exercise_id, workout_id, performed_on
+        """SELECT plan_exercise_id, workout_id, performed_on, session_id
            FROM workout_sets WHERE id=? AND user_id=?""",
         (set_id, uid),
     ).fetchone()
@@ -1226,15 +1425,23 @@ def update_set(set_id: int, body: SetUpdate, uid: UID, db: DB):
         exercise_ids = [
             row["plan_exercise_id"] for row in db.execute(
                 """SELECT DISTINCT plan_exercise_id FROM workout_sets
-                   WHERE user_id=? AND workout_id=? AND performed_on=?""",
-                (uid, existing["workout_id"], existing["performed_on"]),
+                   WHERE user_id=? AND workout_id=? AND performed_on=? AND session_id IS ?""",
+                (uid, existing["workout_id"], existing["performed_on"], existing["session_id"]),
             ).fetchall()
         ]
         db.execute(
             """UPDATE workout_sets SET performed_on=?
-               WHERE user_id=? AND workout_id=? AND performed_on=?""",
-            (body.performed_on, uid, existing["workout_id"], existing["performed_on"]),
+               WHERE user_id=? AND workout_id=? AND performed_on=? AND session_id IS ?""",
+            (
+                body.performed_on, uid, existing["workout_id"],
+                existing["performed_on"], existing["session_id"],
+            ),
         )
+        if existing["session_id"] is not None:
+            db.execute(
+                "UPDATE workout_sessions SET performed_on=? WHERE id=? AND user_id=?",
+                (body.performed_on, existing["session_id"], uid),
+            )
         db.execute(
             """UPDATE exercise_photos SET performed_on=?
                WHERE user_id=? AND performed_on=? AND plan_exercise_id IN
@@ -1245,9 +1452,9 @@ def update_set(set_id: int, body: SetUpdate, uid: UID, db: DB):
             for performed_on in {existing["performed_on"], body.performed_on}:
                 date_sets = db.execute(
                     """SELECT id FROM workout_sets
-                       WHERE user_id=? AND plan_exercise_id=? AND performed_on=?
+                       WHERE user_id=? AND plan_exercise_id=? AND performed_on=? AND session_id IS ?
                        ORDER BY set_no, id""",
-                    (uid, exercise_id, performed_on),
+                    (uid, exercise_id, performed_on, existing["session_id"]),
                 ).fetchall()
                 for index, row in enumerate(date_sets, 1):
                     db.execute("UPDATE workout_sets SET set_no=? WHERE id=?", (index, row["id"]))

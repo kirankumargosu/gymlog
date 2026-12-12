@@ -13,6 +13,8 @@ type ExerciseHistory = { id: number; name: string; total_volume: number; history
 type HistorySummary = {
   unit: string;
   total_volume: number;
+  total_session_seconds: number;
+  total_rest_seconds: number;
   daily_volume: { date: string; volume: number }[];
   exercises: ExerciseHistory[];
 };
@@ -21,11 +23,16 @@ type DailyWorkoutReport = {
   name: string;
   unit: string;
   total_volume: number;
+  total_session_seconds: number;
+  total_rest_seconds: number;
   workouts: {
     id: number;
+    session_id: number | null;
     name: string;
     group_name: string;
     volume: number;
+    duration_seconds: number | null;
+    rest_seconds: number;
     exercises: {
       id: number;
       name: string;
@@ -110,6 +117,8 @@ function formatDailyShareText(report: DailyWorkoutReport) {
   const lines = [
     `Workout log — ${report.date}`,
     `Daily volume: ${formatVolume(report.total_volume, report.unit)} tonnes`,
+    `Session time: ${formatDuration(report.total_session_seconds)}`,
+    `Rest time: ${formatRestTime(report.total_rest_seconds)}`,
   ];
 
   for (const workout of report.workouts) {
@@ -136,6 +145,15 @@ function formatReportDate(date: string) {
 
 function formatLiftedVolume(volume: number, unit: string) {
   return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(volume)} ${unit}`;
+}
+
+function formatDuration(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainingSeconds = seconds % 60;
+  if (hours) return `${hours}h ${minutes}m`;
+  if (minutes) return `${minutes}m ${remainingSeconds}s`;
+  return `${remainingSeconds}s`;
 }
 
 function createDailyReportImage(report: DailyWorkoutReport): Promise<Blob> {
@@ -269,17 +287,19 @@ function createDailyReportImage(report: DailyWorkoutReport): Promise<Blob> {
     ["EXERCISES", String(exerciseSummaries.size)],
     ["SETS", String(totalSets)],
     ["REPS", String(totalReps)],
+    ["SESSION TIME", formatDuration(report.total_session_seconds)],
+    ["REST TIME", formatRestTime(report.total_rest_seconds)],
   ];
-  const metricGap = 14;
-  const metricWidth = (contentWidth - metricGap * 3) / 4;
+  const metricGap = 10;
+  const metricWidth = (contentWidth - metricGap * (metrics.length - 1)) / metrics.length;
   metrics.forEach(([label, value], index) => {
     const x = margin + index * (metricWidth + metricGap);
     card(x, 450, metricWidth, 112, surface);
     context.fillStyle = muted;
-    context.font = "700 16px system-ui, sans-serif";
+    context.font = "700 13px system-ui, sans-serif";
     context.fillText(label, x + 18, 470);
     context.fillStyle = text;
-    context.font = "700 38px system-ui, sans-serif";
+    context.font = "700 28px system-ui, sans-serif";
     context.fillText(value, x + 18, 502);
   });
 
@@ -616,6 +636,10 @@ function DailyWorkoutDetails({
           <section className="history-day-workout" key={workout.id}>
             <h3>{workout.group_name} · {workout.name}</h3>
             <p className="history-volume">Session volume: <VolumeMetric volume={workout.volume} unit={report.unit} /></p>
+            <p className="history-volume">
+              Session time: {workout.duration_seconds === null ? "Not tracked" : formatDuration(workout.duration_seconds)}
+              {" · "}Rest time: {formatRestTime(workout.rest_seconds)}
+            </p>
             {workout.exercises.map((exercise) => (
               <section className="history-day-exercise" key={exercise.id}>
                 <div className="history-day-exercise-heading">
@@ -805,6 +829,7 @@ export default function HistoryPage() {
           <strong>All Time Volume</strong>
           <VolumeMetric volume={summary.total_volume} unit={summary.unit} />
           <small>Total weight lifted across all logged sets.</small>
+          <small>Session time: {formatDuration(summary.total_session_seconds)} · Rest time: {formatRestTime(summary.total_rest_seconds)}</small>
         </p>
       )}
       {summary && <DailyVolumeCalendar dailyVolume={summary.daily_volume} unit={summary.unit} />}

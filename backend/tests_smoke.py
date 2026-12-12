@@ -152,6 +152,8 @@ with TestClient(app) as c:
         "set_no": 2,
         "reps": 6,
         "weight": 70.0,
+        "rest_seconds": None,
+        "session_id": None,
     }
     assert any(row["exercise_id"] == ex for row in reports.json()["plan"])
     daily_report = c.get("/api/history/dates/2026-11-02", headers=h)
@@ -856,8 +858,64 @@ with TestClient(app) as c:
         assert "automatic_rest_timer" in migrated_settings_columns
         assert "load_previous_data" in migrated_settings_columns
         assert "theme" in migrated_profile_columns
+        assert "session_id" in migrated_columns
     finally:
         db_module.DB_PATH = original_db_path
         migration_directory.cleanup()
+
+    started = c.post(
+        "/api/workout-sessions",
+        json={"workout_id": drive_push["id"], "performed_on": "2026-11-20"},
+        headers=h,
+    )
+    assert started.status_code == 201, started.text
+    active_session = started.json()
+    assert active_session["workout_name"] == "Push"
+    assert c.get("/api/workout-sessions/active", headers=h).json()["id"] == active_session["id"]
+    assert c.post(
+        "/api/workout-sessions",
+        json={"workout_id": drive_pull["id"], "performed_on": "2026-11-20"},
+        headers=h,
+    ).status_code == 409
+    logged_session_set = c.post(
+        f"/api/exercises/{ex}/sets",
+        json={
+            "reps": 4,
+            "weight": 50,
+            "performed_on": "2026-11-20",
+            "rest_seconds": 75,
+        },
+        headers=h,
+    )
+    assert logged_session_set.status_code == 201, logged_session_set.text
+    assert c.get("/api/workout-sessions/active", headers=h).json()["rest_seconds"] == 75
+    ended = c.post(
+        f"/api/workout-sessions/{active_session['id']}/end", headers=h
+    )
+    assert ended.status_code == 200, ended.text
+    assert ended.json()["rest_seconds"] == 75
+    assert ended.json()["duration_seconds"] >= 0
+    assert c.get("/api/workout-sessions/active", headers=h).json() is None
+    session_day = c.get("/api/history/dates/2026-11-20", headers=h).json()
+    assert session_day["total_rest_seconds"] == 75
+    assert session_day["workouts"][0]["session_id"] == active_session["id"]
+    assert session_day["workouts"][0]["rest_seconds"] == 75
+    assert session_day["workouts"][0]["duration_seconds"] == ended.json()["duration_seconds"]
+    session_report = c.get("/api/reports", headers=h).json()
+    assert any(item["id"] == active_session["id"] and item["rest_seconds"] == 75
+               for item in session_report["sessions"])
+    assert c.get("/api/history", headers=h).json()["total_rest_seconds"] >= 75
+    assert c.put(
+        f"/api/sets/{logged_session_set.json()['id']}",
+        json={"reps": 4, "weight": 50, "performed_on": "2026-11-21"},
+        headers=h,
+    ).status_code == 200
+    moved_session_day = c.get("/api/history/dates/2026-11-21", headers=h).json()
+    assert moved_session_day["total_session_seconds"] == ended.json()["duration_seconds"]
+    moved_session = next(
+        item for item in c.get("/api/reports", headers=h).json()["sessions"]
+        if item["id"] == active_session["id"]
+    )
+    assert moved_session["date"] == "2026-11-21"
 
     print("backend OK")
