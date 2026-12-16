@@ -148,7 +148,7 @@
 body { position: relative; margin: 0; background: var(--body-background); color: var(--text); }
 body::before { content: ""; position: fixed; z-index: 0; inset: 0; background: var(--logo-image) center / min(78vw, 560px) no-repeat; opacity: var(--logo-opacity); pointer-events: none; }
 #root { position: relative; z-index: 1; min-height: 100vh; }
-.app-header { position: relative; max-width: 640px; margin: 0 auto; padding: .75rem 1rem; display: flex; align-items: center; justify-content: flex-end; }
+.app-header { position: relative; max-width: 640px; min-height: 9rem; margin: 0 auto; padding: .75rem 1rem; display: flex; align-items: center; justify-content: flex-end; }
 .app-brand { position: absolute; left: 50%; display: block; width: 7rem; line-height: 0; text-decoration: none; transform: translateX(-50%); }
 .app-brand img { display: block; width: 100%; height: auto; }
 .profile-avatar { width: 2.5rem; height: 2.5rem; display: grid; place-items: center; border-radius: 50%; background: var(--avatar-background); color: var(--avatar-text); font-size: .9rem; font-weight: 700; text-decoration: none; }

@@ -5,7 +5,7 @@ Run it:
     cp .env.example .env          # then set SECRET_KEY:  openssl rand -hex 32
     docker compose up -d --build  # app on http://<server>:80
 
-The SQLite database is stored outside the project in `/home/kiran/data/gymlog.db`
+The SQLite database is stored outside the project in `/home/user/data/gymlog.db`
 by default. Set `DB_DIR` in `.env` to choose another host directory. `DB_PATH`
 defaults to `/data/gymlog.db` inside the container; if overridden, keep it under
 `/data` so the database remains on the host-mounted directory.
@@ -32,7 +32,7 @@ response. To monitor GymLog from the Dashboard container, configure the probe
 host as `host.docker.internal`, its port as GymLog's `WEB_PORT` (default `8080`),
 and its path as `/health`.
 
-Local development also defaults to `/home/kiran/data/gymlog.db`; set `DB_PATH`
+Local development also defaults to `/home/user/data/gymlog.db`; set `DB_PATH`
 to use a different file.
 
 New accounts start with an empty plan. From **My plan**, users can create groups,
