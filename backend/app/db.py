@@ -12,8 +12,8 @@ CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS profiles(
   user_id INTEGER PRIMARY KEY REFERENCES users(id),
-  name TEXT DEFAULT '', age INTEGER, height_cm REAL, weight_kg REAL, goal TEXT DEFAULT '',
-  theme TEXT NOT NULL DEFAULT 'light');
+  name TEXT DEFAULT '', date_of_birth TEXT, height_cm REAL, weight_kg REAL, goal TEXT DEFAULT '',
+  theme TEXT NOT NULL DEFAULT 'light', avatar_url TEXT);
 CREATE TABLE IF NOT EXISTS settings(
   user_id INTEGER PRIMARY KEY REFERENCES users(id),
   unit TEXT NOT NULL DEFAULT 'kg', auto_advance INTEGER NOT NULL DEFAULT 1,
@@ -149,10 +149,16 @@ def init_db() -> None:
     profile_columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(profiles)")
     }
+    if "date_of_birth" not in profile_columns:
+        conn.execute("ALTER TABLE profiles ADD COLUMN date_of_birth TEXT")
+    if "age" in profile_columns:
+        conn.execute("ALTER TABLE profiles DROP COLUMN age")
     if "theme" not in profile_columns:
         conn.execute(
             "ALTER TABLE profiles ADD COLUMN theme TEXT NOT NULL DEFAULT 'light'"
         )
+    if "avatar_url" not in profile_columns:
+        conn.execute("ALTER TABLE profiles ADD COLUMN avatar_url TEXT")
     conn.execute(
         """CREATE UNIQUE INDEX IF NOT EXISTS idx_workouts_user_group_name
            ON workouts(user_id, group_id, name COLLATE NOCASE) WHERE active=1"""

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -9,11 +10,15 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import jwt
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
+from pydantic import BaseModel, Field, field_validator
 
 from .db import DB_PATH, connect, create_workout_group, init_db, slug
 
@@ -91,6 +96,83 @@ class Credentials(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class GoogleCredential(BaseModel):
+    credential: str = Field(min_length=1, max_length=8192)
+
+
+def verify_google_credential(credential: str) -> dict[str, str]:
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    if not client_id:
+        raise HTTPException(503, "Google sign-in is not configured")
+    try:
+        claims = id_token.verify_oauth2_token(
+            credential, GoogleRequest(), audience=client_id
+        )
+    except ValueError:
+        raise HTTPException(401, "Invalid Google credential")
+    except GoogleAuthError:
+        raise HTTPException(502, "Could not verify Google credential")
+    email = claims.get("email")
+    email_verified = claims.get("email_verified")
+    if (
+        (email_verified is not True and email_verified != "true")
+        or not isinstance(email, str)
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)
+    ):
+        raise HTTPException(401, "Google account must have a verified email")
+    name = claims.get("name")
+    picture = claims.get("picture")
+    picture_url = None
+    if isinstance(picture, str) and len(picture) <= 2048:
+        parsed_picture = urlsplit(picture)
+        if parsed_picture.scheme == "https" and parsed_picture.netloc:
+            picture_url = picture
+    return {
+        "email": email.lower(),
+        "name": name if isinstance(name, str) else "",
+        "picture": picture_url or "",
+    }
+
+
+def get_or_create_google_user(
+    db: sqlite3.Connection, email: str, name: str, picture: str | None
+) -> tuple[int, bool]:
+    row = db.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+    if row:
+        if picture:
+            db.execute(
+                "UPDATE profiles SET avatar_url=? WHERE user_id=?",
+                (picture, row["id"]),
+            )
+            db.commit()
+        return row["id"], False
+
+    try:
+        cur = db.execute(
+            "INSERT INTO users(email, password_hash) VALUES(?,?)",
+            (email, hash_pw(secrets.token_urlsafe(32))),
+        )
+    except sqlite3.IntegrityError:
+        row = db.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+        if row:
+            return row["id"], False
+        raise
+
+    uid = cur.lastrowid
+    db.execute(
+        """INSERT INTO profiles(user_id, name, theme, avatar_url)
+           VALUES(?, ?, 'light', ?)""",
+        (uid, name[:100], picture),
+    )
+    db.execute(
+        """INSERT INTO settings(user_id, automatic_rest_timer, load_previous_data)
+           VALUES(?, 1, 1)""",
+        (uid,),
+    )
+    db.commit()
+    return uid, True
+
+
 @app.post("/api/auth/register", status_code=201)
 def register(body: Credentials, db: DB):
     try:
@@ -119,13 +201,29 @@ def login(body: Credentials, db: DB):
     return {"token": make_token(row["id"])}
 
 
+@app.post("/api/auth/google")
+def google_login(body: GoogleCredential, db: DB):
+    identity = verify_google_credential(body.credential)
+    uid, is_new = get_or_create_google_user(
+        db, identity["email"], identity.get("name", ""), identity.get("picture") or None
+    )
+    return {"token": make_token(uid), "is_new": is_new}
+
+
 # ---------- profile & settings ----------
 class Profile(BaseModel):
     name: str = Field("", max_length=100)
-    age: int | None = Field(None, ge=10, le=120)
+    date_of_birth: date | None = None
     height_cm: float | None = Field(None, ge=50, le=260)
     weight_kg: float | None = Field(None, ge=20, le=400)
     goal: str = Field("", max_length=200)
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def validate_date_of_birth(cls, value: date | None) -> date | None:
+        if value is not None and value > date.today():
+            raise ValueError("Date of birth cannot be in the future")
+        return value
 
 
 class ProfileTheme(BaseModel):
@@ -142,7 +240,8 @@ class Settings(BaseModel):
 @app.get("/api/profile")
 def get_profile(uid: UID, db: DB):
     return dict(db.execute(
-        "SELECT name, age, height_cm, weight_kg, goal, theme FROM profiles WHERE user_id=?",
+        """SELECT name, date_of_birth, height_cm, weight_kg, goal, theme, avatar_url
+           FROM profiles WHERE user_id=?""",
         (uid,),
     ).fetchone())
 
@@ -150,9 +249,10 @@ def get_profile(uid: UID, db: DB):
 @app.put("/api/profile")
 def put_profile(body: Profile, uid: UID, db: DB):
     db.execute(
-        """UPDATE profiles SET name=?, age=?, height_cm=?, weight_kg=?, goal=?
+        """UPDATE profiles SET name=?, date_of_birth=?, height_cm=?, weight_kg=?, goal=?
            WHERE user_id=?""",
-        (body.name, body.age, body.height_cm, body.weight_kg, body.goal, uid),
+        (body.name, body.date_of_birth.isoformat() if body.date_of_birth else None,
+         body.height_cm, body.weight_kg, body.goal, uid),
     )
     db.commit()
     return body

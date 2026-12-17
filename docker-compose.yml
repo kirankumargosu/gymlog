@@ -14,12 +14,16 @@ services:
     environment:
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       DB_PATH: ${DB_PATH:-/data/gymlog.db}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     volumes:
       - ${DB_DIR:-/home/kiran/data}:/data # Keep SQLite data outside the project
     logging: *logging
 
   web:                           # nginx: serves the UI, proxies /api, serves /images
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     container_name: gymlog_web
     restart: unless-stopped
     depends_on: [api]

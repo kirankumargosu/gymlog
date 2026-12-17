@@ -3,11 +3,14 @@ import re
 import sqlite3
 import tempfile
 from pathlib import Path
+from unittest.mock import ANY, patch
+
+from fastapi import HTTPException
 
 os.environ["DB_PATH"] = tempfile.mkdtemp() + "/t.db"
 from fastapi.testclient import TestClient
 from app import db as db_module
-from app.main import PHOTO_DIR, app
+from app.main import PHOTO_DIR, app, verify_google_credential
 
 
 def seed_starter_plan(email: str) -> None:
@@ -30,6 +33,34 @@ legacy_db.executescript(
 )
 legacy_db.close()
 
+with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "test-client"}), patch(
+    "app.main.id_token.verify_oauth2_token",
+    return_value={
+        "email": "Google@Example.com",
+        "email_verified": True,
+        "name": "Google User",
+        "picture": "https://lh3.googleusercontent.com/avatar",
+    },
+) as verify_token:
+    assert verify_google_credential("verified-token") == {
+        "email": "google@example.com",
+        "name": "Google User",
+        "picture": "https://lh3.googleusercontent.com/avatar",
+    }
+    verify_token.assert_called_once_with(
+        "verified-token", ANY, audience="test-client"
+    )
+    with patch(
+        "app.main.id_token.verify_oauth2_token",
+        return_value={"email": "google@example.com", "email_verified": False},
+    ):
+        try:
+            verify_google_credential("unverified-token")
+        except HTTPException as error:
+            assert error.status_code == 401
+        else:
+            raise AssertionError("Unverified Google email was accepted")
+
 with TestClient(app) as c:
     assert c.get("/api/health").json() == {"ok": True}
     schema_db = sqlite3.connect(os.environ["DB_PATH"])
@@ -48,6 +79,12 @@ with TestClient(app) as c:
         row[1] for row in schema_db.execute("PRAGMA table_info(workout_groups)")
     }
     assert "is_public" in group_columns
+    profile_columns = {
+        row[1] for row in schema_db.execute("PRAGMA table_info(profiles)")
+    }
+    assert "avatar_url" in profile_columns
+    assert "date_of_birth" in profile_columns
+    assert "age" not in profile_columns
     plan_columns = {
         row[1] for row in schema_db.execute("PRAGMA table_info(plan_exercises)")
     }
@@ -62,6 +99,41 @@ with TestClient(app) as c:
     assert c.get("/api/workouts", headers=h).json() == []
     assert c.post("/api/auth/register", json={"email": "a@b.co", "password": "password1"}).status_code == 409
     assert c.post("/api/auth/login", json={"email": "a@b.co", "password": "wrongpass1"}).status_code == 401
+    with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "test-client"}), patch(
+        "app.main.verify_google_credential",
+        return_value={
+            "email": "google@example.com",
+            "name": "Google User",
+            "picture": "https://lh3.googleusercontent.com/avatar",
+        },
+    ):
+        google_first = c.post("/api/auth/google", json={"credential": "verified-token"}).json()
+        assert google_first["is_new"] is True
+        google_headers = {"Authorization": f"Bearer {google_first['token']}"}
+        google_profile = c.get("/api/profile", headers=google_headers).json()
+        assert google_profile["name"] == "Google User"
+        assert google_profile["avatar_url"] == "https://lh3.googleusercontent.com/avatar"
+        google_again = c.post("/api/auth/google", json={"credential": "verified-token"}).json()
+        assert google_again["is_new"] is False
+        assert c.get(
+            "/api/profile", headers={"Authorization": f"Bearer {google_again['token']}"}
+        ).json()["name"] == "Google User"
+        with patch(
+            "app.main.verify_google_credential",
+            return_value={
+                "email": "a@b.co",
+                "name": "Google Name",
+                "picture": "https://lh3.googleusercontent.com/avatar",
+            },
+        ):
+            linked = c.post("/api/auth/google", json={"credential": "verified-token"}).json()
+            assert linked["is_new"] is False
+            linked_profile = c.get(
+                "/api/profile", headers={"Authorization": f"Bearer {linked['token']}"}
+            ).json()
+            assert linked_profile["name"] == ""
+            assert linked_profile["avatar_url"] == "https://lh3.googleusercontent.com/avatar"
+    assert c.post("/api/auth/google", json={"credential": "verified-token"}).status_code == 503
     assert c.get("/api/profile").status_code == 401
     assert c.get("/api/reports").status_code == 401
     assert c.get("/api/profile", headers=h).json()["theme"] == "light"
@@ -71,6 +143,13 @@ with TestClient(app) as c:
     profile.pop("theme")
     assert c.put("/api/profile", json=profile, headers=h).status_code == 200
     assert c.get("/api/profile", headers=h).json()["theme"] == "light"
+    profile["date_of_birth"] = "1990-06-15"
+    assert c.put("/api/profile", json=profile, headers=h).status_code == 200
+    assert c.get("/api/profile", headers=h).json()["date_of_birth"] == "1990-06-15"
+    assert "age" not in c.get("/api/profile", headers=h).json()
+    assert c.put(
+        "/api/profile", json={**profile, "date_of_birth": "2999-01-01"}, headers=h
+    ).status_code == 422
     for theme in ("ocean", "forest", "ember", "lavender"):
         assert c.put(
             "/api/profile/theme", json={"theme": theme}, headers=h
@@ -838,6 +917,10 @@ with TestClient(app) as c:
              user_id INTEGER PRIMARY KEY, name TEXT DEFAULT '', age INTEGER,
              height_cm REAL, weight_kg REAL, goal TEXT DEFAULT '')"""
     )
+    legacy_db.execute(
+        "INSERT INTO profiles(user_id, name, age, height_cm) VALUES(1, 'Legacy', 34, 180)"
+    )
+    legacy_db.commit()
     legacy_db.close()
     original_db_path = db_module.DB_PATH
     try:
@@ -853,11 +936,18 @@ with TestClient(app) as c:
         migrated_profile_columns = {
             row[1] for row in legacy_db.execute("PRAGMA table_info(profiles)")
         }
+        migrated_profile = legacy_db.execute(
+            "SELECT name, date_of_birth, height_cm FROM profiles WHERE user_id=1"
+        ).fetchone()
         legacy_db.close()
         assert "rest_seconds" in migrated_columns
         assert "automatic_rest_timer" in migrated_settings_columns
         assert "load_previous_data" in migrated_settings_columns
         assert "theme" in migrated_profile_columns
+        assert "avatar_url" in migrated_profile_columns
+        assert "date_of_birth" in migrated_profile_columns
+        assert "age" not in migrated_profile_columns
+        assert migrated_profile == ("Legacy", None, 180.0)
         assert "session_id" in migrated_columns
     finally:
         db_module.DB_PATH = original_db_path

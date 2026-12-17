@@ -14,7 +14,7 @@ import HelpPage from "./pages/HelpPage";
 import HistoryPage, { ExerciseHistoryDetailPage, HistoryDetailPage } from "./pages/HistoryPage";
 import ReportsPage from "./pages/ReportsPage";
 
-type ProfileSummary = { name: string; theme: Theme };
+type ProfileSummary = { name: string; theme: Theme; avatar_url: string | null };
 
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -56,6 +56,15 @@ function AppShell({ onLogout }: { onLogout: () => void }) {
           aria-label="Profile"
           title={profile?.name || (profileError ? "Profile unavailable" : "Profile")}
         >
+          {profile?.avatar_url && (
+            <img
+              className="profile-avatar-image"
+              src={profile.avatar_url}
+              alt=""
+              referrerPolicy="no-referrer"
+              onError={(event) => { event.currentTarget.hidden = true; }}
+            />
+          )}
           {profile ? initials(profile.name) : profileError ? "?" : "…"}
         </Link>
       </header>

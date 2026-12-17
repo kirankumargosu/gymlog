@@ -25,13 +25,24 @@ function ThemeSwatches({ colors }: { colors: [string, string] }) {
 
 type P = {
   name: string;
-  age: number | null;
+  date_of_birth: string | null;
   height_cm: number | null;
   weight_kg: number | null;
   goal: string;
   theme: Theme;
 };
 const num = (v: string) => (v === "" ? null : Number(v));
+
+function ageFromDateOfBirth(value: string | null): number | null {
+  if (!value) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  if (!year || !month || !day) return null;
+  const today = new Date();
+  return today.getFullYear() - year - (
+    today.getMonth() + 1 < month ||
+    (today.getMonth() + 1 === month && today.getDate() < day) ? 1 : 0
+  );
+}
 
 export default function Profile({ onLogout }: { onLogout: () => void }) {
   const [p, setP] = useState<P | null>(null);
@@ -109,14 +120,24 @@ export default function Profile({ onLogout }: { onLogout: () => void }) {
 
   if (!p) return <p>Loading…</p>;
   const selectedTheme = THEME_OPTIONS.find((option) => option.value === p.theme) ?? THEME_OPTIONS[0];
+  const age = ageFromDateOfBirth(p.date_of_birth);
+  const today = new Date();
+  const maxDate = new Date(today.getTime() - today.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 10);
   return (
     <>
       <h1>Personal details</h1>
       <form onSubmit={save}>
         <label>Name<input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} /></label>
-        <label>Age<input type="number" value={p.age ?? ""} onChange={(e) => setP({ ...p, age: num(e.target.value) })} /></label>
-        <label>Height (cm)<input type="number" value={p.height_cm ?? ""} onChange={(e) => setP({ ...p, height_cm: num(e.target.value) })} /></label>
-        <label>Body weight (kg)<input type="number" step="0.1" value={p.weight_kg ?? ""} onChange={(e) => setP({ ...p, weight_kg: num(e.target.value) })} /></label>
+        {/* <div className="profile-form-row profile-form-row--birth"> */}
+          <label>Date of Birth<input type="date" value={p.date_of_birth ?? ""} max={maxDate} onChange={(e) => setP({ ...p, date_of_birth: e.target.value || null })} /></label>
+          {/* <label>Age<input type="number" value={age ?? ""} readOnly /></label> */}
+        {/* </div> */}
+        <div className="profile-form-row">
+          <label>Height (cm)<input type="number" value={p.height_cm ?? ""} onChange={(e) => setP({ ...p, height_cm: num(e.target.value) })} /></label>
+          <label>Body weight (kg)<input type="number" step="0.1" value={p.weight_kg ?? ""} onChange={(e) => setP({ ...p, weight_kg: num(e.target.value) })} /></label>
+        </div>
         <label>Goal<input value={p.goal} onChange={(e) => setP({ ...p, goal: e.target.value })} /></label>
         <button>Save</button>
         {msg && <p className="muted">{msg}</p>}

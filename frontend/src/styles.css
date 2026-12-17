@@ -151,10 +151,13 @@ body::before { content: ""; position: fixed; z-index: 0; inset: 0; background: v
 .app-header { position: relative; max-width: 640px; min-height: 9rem; margin: 0 auto; padding: .75rem 1rem; display: flex; align-items: center; justify-content: flex-end; }
 .app-brand { position: absolute; left: 50%; display: block; width: 7rem; line-height: 0; text-decoration: none; transform: translateX(-50%); }
 .app-brand img { display: block; width: 100%; height: auto; }
-.profile-avatar { width: 2.5rem; height: 2.5rem; display: grid; place-items: center; border-radius: 50%; background: var(--avatar-background); color: var(--avatar-text); font-size: .9rem; font-weight: 700; text-decoration: none; }
+.profile-avatar { position: relative; overflow: hidden; width: 2.5rem; height: 2.5rem; display: grid; place-items: center; border-radius: 50%; background: var(--avatar-background); color: var(--avatar-text); font-size: .9rem; font-weight: 700; text-decoration: none; }
+.profile-avatar-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 main { max-width: 640px; margin: 0 auto; padding: 1rem 1rem 6.5rem; }
 main.narrow { max-width: 360px; margin-top: 8vh; }
 .auth-logo { display: block; width: min(100%, 240px); height: auto; margin: 0 auto 1.5rem; border-radius: 8px; }
+.auth-divider { margin: 1.25rem 0 .75rem; color: var(--text-muted); text-align: center; font-size: .9rem; }
+.google-signin { display: flex; justify-content: center; }
 .bottom-nav { position: fixed; z-index: 5; right: 0; bottom: 0; left: 0; display: flex; justify-content: center; gap: .25rem; padding: .5rem .75rem calc(.5rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--nav-background); box-shadow: 0 -3px 14px #0004; }
 .bottom-nav-item { min-width: 0; width: min(33.333%, 180px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem; padding: .3rem .5rem; border-radius: 10px; color: var(--text-muted); font-size: .72rem; text-decoration: none; }
 .bottom-nav-item svg { width: 1.4rem; height: 1.4rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -165,6 +168,11 @@ h2 { font-size: 1.1rem; margin-top: 1.5rem; }
 h3 { font-size: .95rem; margin: 1rem 0 .25rem; }
 form { display: flex; flex-direction: column; gap: .75rem; }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .9rem; }
+.profile-form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.profile-form-row--birth { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
+.profile-form-row > label { min-width: 0; }
+.profile-form-row input { width: 100%; min-width: 0; }
+.profile-form-row--birth > label:first-child input[type="date"] { width: calc(100% - .5rem); }
 label.check { flex-direction: row; align-items: center; gap: .5rem; }
 input, select, textarea { padding: .55rem; border: 1px solid var(--line); border-radius: 6px; font-size: 1rem; background: var(--surface-raised); color: var(--text); }
 input[type="checkbox"] { accent-color: var(--button-primary); }

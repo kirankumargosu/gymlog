@@ -27,6 +27,13 @@ Local dev:
     cd backend && uv run uvicorn app.main:app --reload
     cd frontend && npm install && npm run dev
 
+To enable Google sign-in, create an OAuth 2.0 web client in Google Cloud,
+authorize the app's origin, and set `GOOGLE_CLIENT_ID` in `.env`. Rebuild the
+web container after changing it. For local development, set
+`VITE_GOOGLE_CLIENT_ID` in `frontend/.env` to the same client ID. Password
+registration and login remain available if Google sign-in is not configured.
+Google sign-in reuses an existing account with the same verified email address.
+
 The web container exposes `/health` as an alias for the API's `/api/health`
 response. To monitor GymLog from the Dashboard container, configure the probe
 host as `host.docker.internal`, its port as GymLog's `WEB_PORT` (default `8080`),
@@ -68,7 +75,7 @@ erDiagram
     profiles {
         int user_id PK, FK
         text name
-        int age
+        text date_of_birth
         real height_cm
         real weight_kg
         text goal
@@ -136,6 +143,8 @@ erDiagram
     plan_exercises ||--o{ workout_sets : has
     plan_exercises ||--o{ exercise_photos : has
 ```
+
+Age is calculated from `date_of_birth` for display and is not stored.
 
 ### Application tables
 
